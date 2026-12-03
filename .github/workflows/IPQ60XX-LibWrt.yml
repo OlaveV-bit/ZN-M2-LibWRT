@@ -12,18 +12,16 @@ env:
   CONFIG_FILE: configs/IPQ60XX.config
   GENERAL_CONFIG_FILE: configs/General.config
   DIY_SCRIPT: scripts/Roc-script.sh
-  CLASH_KERNEL: amd64
+  CLASH_KERNEL: arm64
   FIRMWARE_TAG: IPQ60XX
   TZ: Asia/Shanghai
 
 jobs:
   Build:
     runs-on: ubuntu-24.04
-    # --- 核心修复：添加权限声明 ---
     permissions:
       contents: write
       actions: write
-    # --------------------------
 
     steps:
     - name: Check Server Performance(检查服务器性能)
@@ -62,7 +60,6 @@ jobs:
         echo "OPENWRT_PATH=$PWD" >> $GITHUB_ENV
         VERSION_INFO=$(git show -s --date=short --format="时间: %cd<br/>内容: %s<br/>hash: %H")
         echo "VERSION_INFO=$VERSION_INFO" >> $GITHUB_ENV
-        # 尝试匹配内核版本
         VERSION_KERNEL=$(grep -oP 'LINUX_KERNEL_HASH-\K[0-9]+\.[0-9]+\.[0-9]+' target/linux/generic/kernel-6.12 || echo "6.12.x")
         echo "VERSION_KERNEL=$VERSION_KERNEL" >> $GITHUB_ENV
 
@@ -78,13 +75,14 @@ jobs:
         DEVICE_SUBTARGET=$(cat .config | grep CONFIG_TARGET_SUBTARGET | awk -F '"' '{print $2}')
         echo "DEVICE_SUBTARGET=$DEVICE_SUBTARGET" >> $GITHUB_ENV
         echo "HASH=$(git log -1 --pretty=format:'%h')" >> $GITHUB_ENV
-        echo "CACHE_DATE=$(date +"%Y-%m-%d %H:%M:%S")" >> $GITHUB_ENV
 
     - name: Cache Toolchain(缓存工具链)
       uses: actions/cache@main
       with:
-        key: ${{ env.SOURCE_REPO }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}-${{ env.HASH }} ${{ env.CACHE_DATE }}
-        restore-keys: ${{ env.SOURCE_REPO }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}-
+        key: ${{ env.SOURCE_REPO }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}-${{ env.HASH }}-${{ hashFiles('configs/**', 'scripts/**') }}
+        restore-keys: |
+          ${{ env.SOURCE_REPO }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}-${{ env.HASH }}-
+          ${{ env.SOURCE_REPO }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}-
         path: |
           ${{ env.OPENWRT_PATH }}/.ccache
           ${{ env.OPENWRT_PATH }}/staging_dir
@@ -129,8 +127,9 @@ jobs:
         cd $OPENWRT_PATH
         echo "---------------- 无线相关（应全部为未启用） ----------------"
         grep -E 'CONFIG_PACKAGE_(kmod-ath11k|kmod-mac80211|kmod-cfg80211|wpad|hostapd|wpa-supplicant|ath11k-firmware-ipq6018)=y' .config && { echo "[ERR] 仍启用了无线组件"; exit 1; } || echo "OK：无无线组件"
-        echo "---------------- 设备选择 ----------------"
+        echo "---------------- 双设备选择 ----------------"
         grep -E 'CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_zn_m2=y' .config || { echo "[ERR] 未选中 zn_m2 设备"; exit 1; }
+        grep -E 'CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_qihoo_360v6=y' .config || { echo "[ERR] 未选中 qihoo_360v6 设备"; exit 1; }
         echo "---------------- USB3.0 支持 ----------------"
         grep -E 'CONFIG_PACKAGE_kmod-usb3=y|CONFIG_PACKAGE_kmod-usb-dwc3-qcom=y|CONFIG_PACKAGE_kmod-usb-storage=y' .config || { echo "[ERR] USB3.0 相关包未启用"; exit 1; }
 
@@ -153,8 +152,9 @@ jobs:
       run: |
         cd $OPENWRT_PATH/bin/targets/*/*
         cp $OPENWRT_PATH/.config IPQ60XX.config
-        mv config.buildinfo IPQ60XX.config.buildinfo
-        mv libwrt-qualcommax-ipq60xx.manifest IPQ60XX.manifest
+        [ -f config.buildinfo ] && mv config.buildinfo IPQ60XX.config.buildinfo
+        MANIFEST_FILE=$(ls *.manifest 2>/dev/null | head -n 1)
+        [ -n "$MANIFEST_FILE" ] && [ "$MANIFEST_FILE" != "IPQ60XX.manifest" ] && mv "$MANIFEST_FILE" IPQ60XX.manifest
         mkdir -p packages
         find $OPENWRT_PATH/bin/packages/ -name "*.apk" -exec cp {} packages/ \; 2>/dev/null || true
         tar -zcf IPQ60XX.Packages.tar.gz packages
@@ -165,18 +165,17 @@ jobs:
       if: steps.compile.outputs.status == 'success'
       uses: ncipollo/release-action@main
       with:
-        name: ${{ env.DATE }} for ZN-M2
+        name: ${{ env.DATE }} for ZN-M2 & 360V6
         allowUpdates: true
         tag: ${{ env.FIRMWARE_TAG }}
         token: ${{ secrets.GITHUB_TOKEN }}
         artifacts: ${{ env.FIRMWARE_PATH }}/*
         body: |
-          **This is OpenWrt Firmware for ZN-M2 (Qualcomm IPQ60XX) — 无 WiFi / 1GB 内存 / USB3.0 版本**
+          **This is OpenWrt Firmware for ZN-M2 & Qihoo 360V6 (Qualcomm IPQ60XX) — 1GB 内存 / 纯有线无 WiFi 版本**
           ### 📒 固件信息
-          - 针对 **兆能 ZN-M2（硬件魔改：1GB 内存 + 加装 USB3.0/USB 供电）** 定制 NSS 6.12 内核固件。
-          - 🚫 **无 WiFi**：未编译 ath11k / cfg80211 / mac80211 / hostapd / wpad，设备树中无线节点已置为 disabled。
-          - 🧠 **1GB 内存**：设备树显式声明 1GB（0x40000000~0x80000000），不再受 512MB 限制。
-          - 🔌 **USB3.0**：DWC3 控制器与 PHY 已使能，含 USB 存储/UASP 及 ext4、f2fs、vfat、exfat、ntfs3 支持。
+          - **兆能 ZN-M2（硬件魔改版）**：1GB 内存（`0x40000000~0x80000000`）+ USB3.0/USB2.0（DWC3 + 存储/UASP 及常见文件系统）+ 无 WiFi。
+          - **奇虎 360V6（硬件魔改版）**：1GB 内存（`0x40000000~0x80000000`）+ 无 WiFi（已移除 ath11k / wpad / hostapd 及板级 WiFi 校准包）。
+          - 🚫 **全局无 WiFi**：未编译任何无线协议栈、驱动与固件，两款机型设备树 `&wifi` 节点均已置为 `disabled`。
           - 🌐 默认地址: **192.168.2.1**
           - 🔑 默认密码: **none**
           - 🚀 核心插件：**OpenClash**、cpufreq、upnp、ddns、diskman。
